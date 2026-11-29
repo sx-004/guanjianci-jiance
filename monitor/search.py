@@ -339,6 +339,33 @@ def _parse_search_json(text: str, keyword: str, max_age_days: int = 0) -> List[H
     return hits
 
 
+SEARXNG_DEFAULT_URL = "http://127.0.0.1:8080"
+SEARXNG_DEFAULT_ENGINES = "360search,sogou,mojeek"
+
+
+def _searxng_search(keyword: str, max_age_days: int = 0) -> List[Hit]:
+    """本机 SearXNG 兜底（免费、无 key、不限量）。
+
+    NAS 上装了 SearXNG 容器；GitHub 上没有，会直接抛错被上层记一笔并跳过。
+    360search / sogou 对中文社区（V2EX、linux.do、简书等）覆盖比单一引擎好。
+    """
+    base = (os.environ.get("SEARXNG_URL") or SEARXNG_DEFAULT_URL).rstrip("/")
+    engines = (os.environ.get("SEARXNG_ENGINES") or SEARXNG_DEFAULT_ENGINES).strip()
+    url = f"{base}/search?q={quote(keyword + ' 讨论 帖子')}&format=json"
+    if engines:
+        url += f"&engines={quote(engines, safe=',')}"
+    host = urlsplit(url).hostname or ""
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise RuntimeError(f"SearXNG 只接受本机地址，收到 {host}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    req = urllib.request.Request(url, headers=dict(JSON_HEADERS))
+    with opener.open(req, timeout=25) as resp:
+        raw = resp.read(MAX_BYTES + 1)
+    if len(raw) > MAX_BYTES:
+        raise RuntimeError("SearXNG 响应超过上限")
+    return _parse_search_json(raw.decode("utf-8", "replace"), keyword, max_age_days)
+
+
 def _anysearch_keys() -> List[str]:
     raw = os.environ.get("ANYSEARCH_KEYS", "")
     return [key.strip() for key in raw.replace(";", ",").split(",") if key.strip()]
@@ -389,6 +416,15 @@ def cloud_search(keyword: str, max_age_days: int = 0,
             errors.append(f"{scope}: {type(exc).__name__}: {str(exc)[:60]}")
     if ok_platforms:
         return hits, SourceStatus("exa", True)
+
+    # 本机 SearXNG 兜底：免费不限量，360/搜狗对中文社区覆盖不错
+    try:
+        searx_hits = _searxng_search(keyword, max_age_days)
+        if searx_hits:
+            return searx_hits, SourceStatus("searxng", True)
+        errors.append("searxng 返回 0 条社区命中")
+    except Exception as exc:  # noqa: BLE001 本机服务不可用就当没有
+        errors.append(f"searxng: {type(exc).__name__}: {str(exc)[:80]}")
 
     keys = _anysearch_keys()
     if not keys:
