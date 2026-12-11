@@ -12,6 +12,9 @@ PYTHON="${MONITOR_PYTHON:-$BASE_DIR/venv/bin/python}"
 PROXY="${MONITOR_PROXY:-http://127.0.0.1:7890}"
 MAIN_ARGS="${MONITOR_ARGS:---send --report report.json}"
 LOG_KEEP_DAYS="${MONITOR_LOG_KEEP_DAYS:-14}"
+# 连续故障闸门：同一仓连续失败到阈值才发邮件（2026-12-11 主人要求少打扰）
+export FAIL_GATE_FILE="${FAIL_GATE_FILE:-$BASE_DIR/state/failcount/$REPO_NAME.count}"
+export FAIL_GATE_THRESHOLD="${FAIL_GATE_THRESHOLD:-3}"
 
 mkdir -p "$LOG_DIR"
 LOG_FILE="$LOG_DIR/$REPO_NAME-$(date +%Y%m%d).log"
@@ -85,8 +88,11 @@ echo "$(date -Is) $REPO_NAME exit=$code elapsed=${elapsed}s" >> "$LOG_FILE"
 # 退出码语义与仓库一致：0=全成功，1=部分源失败但已隔离（正常），2 及以上才需要处理。
 if [ "$code" -gt 1 ]; then
   tail_text="$(tail -n 8 "$LOG_FILE" | tr "\n" " " | cut -c1-350)"
-  # 按用户要求：失败告警只走邮箱，不再发 Telegram（避免同一故障两条通道重复打扰）。
+  # 失败告警仍只走邮箱，但加了连续故障闸门：单轮抖动不发信，连续失败才发。
   notify_email "【监控异常】${REPO_NAME} 退出码 ${code}，耗时 ${elapsed} 秒。日志：${tail_text}"
+else
+  # 本轮正常，清零连续失败计数。
+  rm -f "$FAIL_GATE_FILE" 2>/dev/null || true
 fi
 
 find "$LOG_DIR" -maxdepth 1 -name "$REPO_NAME-*.log" -mtime +"$LOG_KEEP_DAYS" -delete 2>/dev/null || true
